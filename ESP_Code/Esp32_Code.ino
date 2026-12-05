@@ -327,5 +327,5 @@ uint16_t leggi(uint8_t pin)
 
     return (v <= SOGLIA_NULLA)
         ? MISURA_NULLA
-        : v;
+        : (v / 0.025) - 84.0;
 }
