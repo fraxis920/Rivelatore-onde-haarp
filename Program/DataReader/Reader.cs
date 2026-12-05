@@ -121,11 +121,11 @@ namespace DataHandler
 
         public void StartReading(string port)
         {
-            serial = new SerialPort(port, 9600)
+            serial = new SerialPort(port, 115200)
             {
                 DtrEnable = true,
                 RtsEnable = true,
-                ReadTimeout = 2000,
+                ReadTimeout = 10000,
                 NewLine = "\n"
             };
 
@@ -142,31 +142,63 @@ namespace DataHandler
                 Parser parser = new Parser();
                 ExcelWriter excelWriter = new ExcelWriter();
 
-                while (serial.IsOpen)
+                //bubino metti qui la presisone del pulsante per ora è una lettura del tasto e tastiera
+                if(IsKeyEPressed())
                 {
-                    try
+                    //preova a stabilire una connessione
+                    serial.WriteLine("Connected");
+
+                    //aspetta 10s
+                    await Task.Delay(10000);  
+
+                    //connessione riuscita
+                    if(serial.ByteToRead() > 0)
                     {
-                        string line = serial.ReadLine();
-                        lexer.Set(line);
-                        lexer.StartLexing();
-                        lexer.ResetVariable();
-                        if(IsRadioWaveComplete(lexer.TokenList) || IsErrorComplete(lexer.TokenList) || IsBatteryComplete(lexer.TokenList))
+                        _dispatcher.Invoke(() =>
                         {
-                            parser.Set(lexer.TokenList);
-                            Data data;
-                            data = parser.StartParsing();
-                            lexer.ResetList();
-
-                            DataCalculator calculator = new DataCalculator();
-                            RadioMeasurements? measurements = calculator.Calculate(data);
-
-                            excelWriter.Write(data, measurements);
-
-                        }
+                            IsConnected = true;
+                            AddLog("INFO", $"Handshake riuscito su {portName}.");
+                        });
                     }
-                    catch (TimeoutException ex)
+                    //connessione fallita
+                    else
                     {
-                        throw new Exception($"{ex}");
+                        _dispatcher.Invoke(() =>
+                        {
+                            IsConnected = false;
+                            AddLog("WARNING", $"Nessuna risposta dall'ESP32 su {portName}.");
+                        });
+
+                        //comunico al esp che lo ricevuto
+                        serial.WriteLine("Connected");
+                    }
+
+                    while (serial.ReadLine() != END)
+                    {
+                        try
+                        {
+                            string line = serial.ReadLine();
+                            lexer.Set(line);
+                            lexer.StartLexing();
+                            lexer.ResetVariable();
+                            if(IsRadioWaveComplete(lexer.TokenList) || IsErrorComplete(lexer.TokenList) || IsBatteryComplete(lexer.TokenList))
+                            {
+                                parser.Set(lexer.TokenList);
+                                Data data;
+                                data = parser.StartParsing();
+                                lexer.ResetList();
+
+                                DataCalculator calculator = new DataCalculator();
+                                RadioMeasurements? measurements = calculator.Calculate(data);
+
+                                excelWriter.Write(data, measurements);
+
+                            }
+                        }
+                        catch (TimeoutException ex)
+                        {
+                            throw new Exception($"{ex}");
+                        }
                     }
                 }
             }
@@ -294,6 +326,15 @@ namespace DataHandler
             DebugLogger.Debug("Reader", $"IsBatteryComplete: {result}");
 
             return result;
+        }
+
+        bool IsKeyEPressed()
+        {
+            if (!Console.KeyAvailable)
+                return false;
+
+            ConsoleKeyInfo keyInfo = Console.ReadKey(intercept: true);
+            return keyInfo.Key == ConsoleKey.E;
         }
     }
 }
