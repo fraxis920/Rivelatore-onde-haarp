@@ -1,264 +1,331 @@
-#include <Arduino.h>
-#include <ELECHOUSE_CC1101_SRC_DRV.h>
-#include <EEPROM.h>
+//valore nullo se la lettura di tensione restituisce un valore compreso tra 0 e 160
 
-const bool DEBUG_MODE = true;
+// ============================================================================
+// COMANDI (ogni comando e' una riga di testo terminata da '\n')
+//
+//   Potenza: <valore>   : una misura (una riga per ogni misura)
+//   Potenza: null       : lettura tra 0 e 160 (sensore senza segnale)
+//
+// PC -> ESP32
+//   Connected : il PC e' collegato. Va ripetuto (per ~21 s) finche' non arriva
+//               "Received". L'ESP32 smette di misurare, salva la RAM in flash
+//               e inizia lo scarico.
+//   Ok        : il PC ha ricevuto tutto fino a "END". Solo dopo questo
+//               comando l'ESP32 svuota la memoria.
+//
+// ESP32 -> PC
+//   Received            : ha capito "Connected"
+//   Battery<percent>    : batteria residua stimata, es. Battery85
+//   Potenza: <valore>   : una misura (una riga per ogni misura)
+//   END                 : scarico finito, il PC deve rispondere "Ok"
+//   Nessun dato         : niente da scaricare
+//   ERROR: blocco N mancante o corrotto
+// ============================================================================
 
-// CC1101
-const uint8_t CC1101_315_CSN = 5;
-const uint8_t CC1101_433_CSN = 16;
-const uint8_t CC1101_868_CSN = 17;
 
-const int16_t CC1101_RSSI_THRESHOLD = -90;
+#include <Arduino.h> 
+#include <WiFi.h>
+#include "esp_wifi.h"
+#include "esp_bt.h"
+#include "esp_sleep.h"
+#include "esp32-hal-cpu.h" 
+#include "driver/uart.h" 
+#include <Preferences.h>
 
-RadioWaveDetector radio(
-    CC1101_315_CSN,
-    CC1101_433_CSN,
-    CC1101_868_CSN,
-    CC1101_RSSI_THRESHOLD
-);
+#define BAUD 115200 
 
-// Batteria
-const uint8_t BATTERY_PIN = 39;
-const float R6 = 10000.0;
-const float R5 = 10000.0;
-const float DIVIDER_RATIO = (R6 + R5) / R5;
-const float V_MIN = 3.2;
-const float V_MAX = 4.2;
+const uint8_t SENSORI[3] = {34, 35, 32};
 
-// Calibrazione empirica (V reale da multimetro / V calcolata da ESP32)
-const float CALIBRATION_FACTOR = 1.104;
+#define DURATA_BATTERIA (17UL * 60UL * 60UL * 1000UL)
+#define DURATA_LIGHTSLEEP (20ULL * 1000000ULL)
+#define TIME_OUT 1000UL
+#define TIME_OUT_CONFERMA 10000UL
 
-// Filtro EMA per attenuare il rumore tra letture successive
-float filteredVBattery = -1.0; // -1 = non ancora inizializzato
-const float EMA_ALPHA = 0.15;  // più basso = più filtro, meno reattività
+#define SOGLIA_NULLA 160
+#define MISURA_NULLA 0xFFFF
 
-// EEPROM
-const int INDIRIZZO_CONTATORE = 0;
-const size_t EEPROM_SIZE = 1024;
-uint16_t numeroDatiSalvati = 0;
+#define NUMERO_MISURE_MASSIME 597
+#define BLOCCHI_MASSIMI 8
 
-// Stato hardware
-bool batteryOK = false;
-bool hardwareOK = false;
+Preferences memoria;
 
-// Prototipi
-float readBatteryADCVoltage();
-float calculateBatteryVoltage(float vADC);
-float calculatePercentage(float vBattery);
-bool checkBattery();
-bool checkHardware();
-void printBatteryStatus(float vADC, float vBattery, float percentage);
-void printHardwareError();
-void SendData(RadioWave wave);
+uint16_t iteration_Number = 0;
+uint16_t misure[NUMERO_MISURE_MASSIME];
+
 
 void setup()
 {
-    Serial.begin(9600);
-    delay(2500);
+    Serial.begin(BAUD);
+    analogReadResolution(12); 
 
-    EEPROM.begin(EEPROM_SIZE);
-    numeroDatiSalvati = EEPROM.read(INDIRIZZO_CONTATORE);
+    delay(5000);
 
-    pinMode(BATTERY_PIN, INPUT);
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    esp_wifi_stop();
+    btStop();
 
-    radio.begin();
-
-    if (DEBUG_MODE)
-    {
-        hardwareOK = true;
-        return;
-    }
-
-    hardwareOK = checkHardware();
-
-    if (!hardwareOK)
-    {
-        printHardwareError();
-        Serial.println();
-        Serial.println("ERROR: hardware non valido.");
-        return;
-    }
-
-    Serial.println();
+    setCpuFrequencyMhz(80);
 }
+
 
 void loop()
 {
-    if (!hardwareOK)
+    bool connesso = Connected();
+
+    // Salvataggio del buffer quando pieno o quando arriva il PC.
+    if ((connesso || iteration_Number >= NUMERO_MISURE_MASSIME) && salvaMisure()) 
     {
-        delay(1000);
-        //return;
+        iteration_Number = 0; 
     }
 
-    if (!DEBUG_MODE)
+    if (connesso)
     {
-        if (!checkBattery())
+        scarica();
+        return;
+    }
+
+    // Acquisizione dei tre sensori.
+    if (iteration_Number + 3 <= NUMERO_MISURE_MASSIME) 
+    {
+        for (uint8_t k = 0; k < 3; k++)
+        {
+            misure[iteration_Number++] = leggi(SENSORI[k]);
+        }
+    }
+
+    Serial.flush();
+
+    // Risveglio temporizzato e tramite UART0.
+    uart_set_wakeup_threshold(UART_NUM_0, 3); 
+    esp_sleep_enable_uart_wakeup(UART_NUM_0); 
+    esp_sleep_enable_timer_wakeup(DURATA_LIGHTSLEEP);
+
+    esp_light_sleep_start();
+}
+
+
+// Attende una riga senza usare readStringUntil().
+// Il timeout comprende tutta l'attesa, non solo l'attesa del primo carattere.
+bool aspetta(const char* comando, unsigned long timeout)
+{
+    unsigned long inizio = millis();
+
+    char message[32];
+    uint8_t index = 0;
+    bool overflow = false;
+
+    while (millis() - inizio < timeout)
+    {
+        while (Serial.available() &&
+               millis() - inizio < timeout)
+        {
+            char c = Serial.read();
+
+            if (c == '\r')
+                continue;
+
+            if (c == '\n')
+            {
+                message[index] = '\0';
+
+                if (!overflow && strcmp(message, comando) == 0)
+                    return true;
+
+                index = 0;
+                overflow = false;
+            }
+            else if (!overflow)
+            {
+                if (index < sizeof(message) - 1)
+                {
+                    message[index++] = c;
+                }
+                else
+                {
+                    overflow = true;
+                }
+            }
+        }
+
+        delay(1);
+    }
+
+    return false;
+}
+
+
+bool Connected()
+{
+    if (!aspetta("Connected", TIME_OUT))
+        return false;
+
+    Serial.println(F("Received"));
+    return true;
+}
+
+
+// Salva un nuovo blocco senza sovrascrivere i precedenti.
+bool salvaMisure()
+{
+    if (iteration_Number == 0)
+        return true;
+
+    if (!memoria.begin("dati", false)) 
+        return false; 
+
+    uint8_t nb = memoria.getUChar("nb", 0);
+
+    if (nb >= BLOCCHI_MASSIMI) 
+    {
+        memoria.end();
+        return false;
+    }
+
+    String chiave = "b" + String(nb); 
+
+    size_t byte = iteration_Number * sizeof(uint16_t);
+
+    bool ok = memoria.putBytes(
+        chiave.c_str(),
+        misure,
+        byte
+    ) == byte; 
+
+    if (ok)
+    {
+        ok = memoria.putUChar("nb", nb + 1) == sizeof(uint8_t); 
+    }
+
+    memoria.end();
+
+    return ok;
+}
+
+
+// Converte e invia le misure.
+void invia(const uint16_t* v, size_t n)
+{
+    for (size_t j = 0; j < n; j++)
+    {
+        Serial.print(F("Potenza: "));
+
+        if (v[j] == MISURA_NULLA)
+        {
+            Serial.println(F("null"));
+        }
+        else
+        {
+            float potenza = (float)v[j] / 0.025f - 84.0f; 
+            Serial.println(potenza, 2); 
+        }
+    }
+}
+
+
+void scarica()
+{
+    if (!memoria.begin("dati", false)) 
+    {
+        Serial.println(F("ERROR: apertura memoria fallita")); 
+        return;
+    }
+
+    uint8_t nb = memoria.getUChar("nb", 0);
+
+    // Controllo del contatore dei blocchi.
+    if (nb > BLOCCHI_MASSIMI) 
+    {
+        Serial.println(F("ERROR: contatore blocchi corrotto")); 
+        memoria.end();
+        return;
+    }
+
+    if (nb == 0 && iteration_Number == 0)
+    {
+        memoria.end();
+        Serial.println(F("Nessun dato"));
+        return;
+    }
+
+    Serial.println("Battery" + String(stimaPercentualeBatteria(millis())));
+
+    uint16_t buf[NUMERO_MISURE_MASSIME];
+
+    // Lettura e invio dei blocchi salvati.
+    for (uint8_t i = 0; i < nb; i++)
+    {
+        String chiave = "b" + String(i);
+
+        size_t letti = memoria.getBytes(
+            chiave.c_str(),
+            buf,
+            sizeof(buf)
+        );
+
+        // Non proseguire se un blocco è danneggiato.
+        if (letti == 0 ||
+            letti > sizeof(buf) ||
+            letti % sizeof(uint16_t) != 0) 
         {
             Serial.println(
-                "ERROR: batteria non presente o tensione non valida."
+                "ERROR: blocco " + String(i) + " mancante o corrotto"
             );
 
-            hardwareOK = false;
-            //return;
+            memoria.end();
+            return; 
         }
+
+        invia(buf, letti / sizeof(uint16_t));
     }
 
-    radio.update();
+    // Invio delle misure ancora presenti in RAM.
+    invia(misure, iteration_Number);
 
-    uint16_t count = radio.getWaveCount();
+    Serial.println(F("END"));
+    Serial.flush();
 
-    if (count > 0)
+    // Attesa conferma del PC.
+    if (aspetta("Ok", TIME_OUT_CONFERMA))
     {
-        RadioWave wave = radio.getWave(count - 1);
+        // Cancellazione solo dopo la conferma.
+        bool cancellato = memoria.clear(); 
 
-        SendData(wave);
-
-        const uint16_t MAX_DATI =
-            (EEPROM_SIZE - 1) / sizeof(RadioWave);
-
-        if (numeroDatiSalvati < MAX_DATI)
+        if (cancellato)
         {
-            int indirizzo =
-                1 + (numeroDatiSalvati * sizeof(RadioWave));
-
-            EEPROM.put(indirizzo, wave);
-
-            numeroDatiSalvati++;
-
-            EEPROM.write(
-                INDIRIZZO_CONTATORE,
-                numeroDatiSalvati
-            );
-
-            EEPROM.commit();
+            iteration_Number = 0;
         }
-
-        radio.clear();
+        else
+        {
+            Serial.println(F("ERROR: cancellazione memoria fallita")); 
+        }
     }
 
-    delay(1000);
+    memoria.end();
 }
 
-bool checkHardware()
+
+// Stima batteria basata sul tempo dall'avvio.
+unsigned long stimaPercentualeBatteria(unsigned long tempoTrascorsoMs)
 {
-    Serial.println();
+    if (tempoTrascorsoMs >= DURATA_BATTERIA)
+        return 0;
 
-    batteryOK = checkBattery();
+    uint64_t residuo = (uint64_t)DURATA_BATTERIA
+                     - tempoTrascorsoMs; 
 
-    Serial.println(
-        batteryOK
-        ? ""
-        : "[ERROR] Batteria."
-    );
-
-    return batteryOK;
+    return (unsigned long)(
+        (residuo * 100ULL) / DURATA_BATTERIA
+    ); 
 }
 
-bool checkBattery()
+
+// Restituisce la sentinella se il sensore non rileva segnale.
+uint16_t leggi(uint8_t pin)
 {
-    float vADC = readBatteryADCVoltage();
-    float vBatteryRaw = calculateBatteryVoltage(vADC);
+    uint16_t v = analogRead(pin);
 
-    if (filteredVBattery < 0)
-    {
-        filteredVBattery = vBatteryRaw; // primo campione
-    }
-    else
-    {
-        filteredVBattery =
-            EMA_ALPHA * vBatteryRaw +
-            (1.0 - EMA_ALPHA) * filteredVBattery;
-    }
-
-    float percentage = calculatePercentage(filteredVBattery);
-
-    printBatteryStatus(
-        vADC,
-        filteredVBattery,
-        percentage
-    );
-
-    return (
-        filteredVBattery >= V_MIN &&
-        filteredVBattery <= V_MAX
-    );
-}
-
-float readBatteryADCVoltage()
-{
-    uint32_t mvSum = 0;
-
-    for (int i = 0; i < 20; i++)
-    {
-        mvSum += analogReadMilliVolts(BATTERY_PIN);
-        delay(5);
-    }
-
-    return (mvSum / 20.0) / 1000.0; // Volt
-}
-
-float calculateBatteryVoltage(float vADC)
-{
-    return vADC * DIVIDER_RATIO * CALIBRATION_FACTOR;
-}
-
-float calculatePercentage(float vBattery)
-{
-    float percentage =
-        ((vBattery - V_MIN) /
-        (V_MAX - V_MIN)) * 100.0;
-
-    return constrain(
-        percentage,
-        0.0,
-        100.0
-    );
-}
-
-void printBatteryStatus(
-    float vADC,
-    float vBattery,
-    float percentage
-)
-{
-    Serial.print("ADC Battery: ");
-    Serial.print(vADC, 2);
-
-    Serial.print(" V | Battery: ");
-    Serial.print(vBattery, 2);
-
-    Serial.print(" V | Charge: ");
-    Serial.print(percentage, 1);
-
-    Serial.println("%");
-}
-
-void printHardwareError()
-{
-    Serial.println();
-    Serial.println("ERROR:");
-
-    if (!batteryOK)
-        Serial.println(
-            "Batteria assente o tensione errata."
-        );
-}
-
-void SendData(RadioWave wave)
-{
-    Serial.print("Frequenza:");
-    Serial.println(wave.frequency);
-
-    Serial.print("Ampiezza:");
-    Serial.println(wave.amplitude);
-
-    Serial.print("Durata:");
-    Serial.println(wave.duration);
-
-    Serial.print("Timestamp:");
-    Serial.println(wave.timestamp);
-
-    Serial.print("Type:");
-    Serial.println(wave.type);
+    return (v <= SOGLIA_NULLA)
+        ? MISURA_NULLA
+        : v;
 }
