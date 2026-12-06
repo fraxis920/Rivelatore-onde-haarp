@@ -1,0 +1,78 @@
+<UserControl x:Class="DataHandler.MeasurementsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- DataContext ereditato dalla finestra: MainViewModel (Sensors, Measurements) -->
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Un blocco per sensore: Sensore -> Potenza -> Potenza assoluta -> Is Haarp -->
+        <ItemsControl Grid.Row="0" ItemsSource="{Binding Sensors}" Margin="0,0,0,12">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <UniformGrid Rows="1" />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <Border Margin="0,0,12,0" Padding="16" CornerRadius="12" BorderThickness="1"
+                            Background="{DynamicResource CardBgBrush}"
+                            BorderBrush="{DynamicResource BorderBrush}">
+                        <StackPanel>
+                            <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="Bold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Text="{Binding Pin}" FontSize="11" Margin="0,2,0,12"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" />
+
+                            <TextBlock Text="POTENZA" FontSize="10"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" />
+                            <TextBlock Text="{Binding PowerText}" FontSize="22" FontWeight="Bold" Margin="0,0,0,8"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+
+                            <TextBlock Text="POTENZA ASSOLUTA" FontSize="10"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" />
+                            <TextBlock Text="{Binding AbsolutePowerText}" FontSize="22" FontWeight="Bold" Margin="0,0,0,8"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+
+                            <TextBlock Text="IS HAARP" FontSize="10"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" />
+                            <TextBlock Text="{Binding Haarp}" FontSize="22" FontWeight="Bold"
+                                       Foreground="{Binding HaarpBrush}" />
+
+                            <TextBlock Text="{Binding Time, StringFormat=Ultimo scarico: {0}}" FontSize="10" Margin="0,10,0,0"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" />
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <!-- Tutte le misure scaricate: Sensore, Potenza, Potenza assoluta, Is Haarp, Ora -->
+        <DataGrid Grid.Row="1" ItemsSource="{Binding Measurements}"
+                  AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
+                  HeadersVisibility="Column" GridLinesVisibility="None" MinHeight="120"
+                  Background="{DynamicResource CardBgBrush}"
+                  Foreground="{DynamicResource TextPrimaryBrush}"
+                  RowBackground="{DynamicResource CardBgBrush}"
+                  AlternatingRowBackground="{DynamicResource CardHeaderBgBrush}"
+                  BorderBrush="{DynamicResource BorderBrush}">
+            <DataGrid.ColumnHeaderStyle>
+                <Style TargetType="DataGridColumnHeader">
+                    <Setter Property="Background" Value="{DynamicResource CardHeaderBgBrush}" />
+                    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                    <Setter Property="Padding" Value="8,6" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                </Style>
+            </DataGrid.ColumnHeaderStyle>
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Sensore"          Binding="{Binding SensorText}" Width="*" />
+                <DataGridTextColumn Header="Potenza"          Binding="{Binding PowerText}" Width="*" />
+                <DataGridTextColumn Header="Potenza assoluta" Binding="{Binding AbsolutePowerText}" Width="*" />
+                <DataGridTextColumn Header="Is Haarp"         Binding="{Binding Haarp}" Width="*" />
+                <DataGridTextColumn Header="Ora"              Binding="{Binding Time}" Width="*" />
+            </DataGrid.Columns>
+        </DataGrid>
+    </Grid>
+</UserControl>
