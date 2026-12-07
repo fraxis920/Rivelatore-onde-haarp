@@ -216,7 +216,7 @@ void invia(const uint16_t* v, size_t n)
         }
         else
         {
-            float potenza = (float)v[j] / 0.025f - 84.0f; 
+            float potenza = (float)v[j] / 25.0f - 84.0f; 
             Serial.println(potenza, 2); 
         }
     }
@@ -323,9 +323,7 @@ unsigned long stimaPercentualeBatteria(unsigned long tempoTrascorsoMs)
 // Restituisce la sentinella se il sensore non rileva segnale.
 uint16_t leggi(uint8_t pin)
 {
-    uint16_t v = analogRead(pin);
-
-    return (v <= SOGLIA_NULLA)
-        ? MISURA_NULLA
-        : (v / 0.025) - 84.0;
+    uint32_t mV = analogReadMilliVolts(pin);
+    if (mV <= SOGLIA_NULLA) return MISURA_NULLA;   
+    return (uint16_t)mV;                           
 }
