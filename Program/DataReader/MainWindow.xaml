@@ -265,7 +265,7 @@
                                 <Border Background="{DynamicResource CardHeaderBgBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12,16" Margin="4">
                                     <StackPanel HorizontalAlignment="Center">
                                         <TextBlock Text="Sensore" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6" HorizontalAlignment="Center"/>
-                                        <TextBlock Text="{Binding FrequencyMhz, StringFormat={}{0:F0} MHz}" FontSize="26" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center"/>
+                                        <TextBlock Text="{Binding SensorText}" FontSize="26" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center"/>
                                     </StackPanel>
                                 </Border>
 
@@ -273,7 +273,7 @@
                                 <Border Background="{DynamicResource CardHeaderBgBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12,16" Margin="4">
                                     <StackPanel HorizontalAlignment="Center">
                                         <TextBlock Text="POTENZA" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6" HorizontalAlignment="Center"/>
-                                        <TextBlock Text="{Binding Amplitude, StringFormat={}{0:F0}}" FontSize="26" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center"/>
+                                        <TextBlock Text="{Binding PowerText}" FontSize="26" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center"/>
                                     </StackPanel>
                                 </Border>
 
@@ -281,7 +281,7 @@
                                 <Border Background="{DynamicResource CardHeaderBgBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12,16" Margin="4">
                                     <StackPanel HorizontalAlignment="Center">
                                         <TextBlock Text="POTENZA RELATIVA" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6" HorizontalAlignment="Center"/>
-                                        <TextBlock Text="{Binding DurationSec, StringFormat={}{0:F2} s}" FontSize="26" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center"/>
+                                        <TextBlock Text="{Binding AbsolutePowerText}" FontSize="26" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center"/>
                                     </StackPanel>
                                 </Border>
 
@@ -289,7 +289,7 @@
                                 <Border Background="{DynamicResource CardHeaderBgBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12,16" Margin="4">
                                     <StackPanel HorizontalAlignment="Center">
                                         <TextBlock Text="HAARP" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6" HorizontalAlignment="Center"/>
-                                        <TextBlock Text="{Binding Band}" FontSize="26" FontWeight="Bold" Foreground="#64D2FF" HorizontalAlignment="Center"/>
+                                        <TextBlock Text="{Binding HaarpText}" FontSize="26" FontWeight="Bold" Foreground="#64D2FF" HorizontalAlignment="Center"/>
                                     </StackPanel>
                                 </Border>
                             </UniformGrid>
