@@ -1,0 +1,49 @@
+<!-- Sostituisce l'intero pannello "MISURE ONDE RADIO" di MainWindow.xaml.
+     Blocchi, in ordine: Sensore, Potenza, Potenza assoluta, Is Haarp. -->
+<Border Padding="20" Margin="0,12,0,0" CornerRadius="12" BorderThickness="1"
+        Background="{DynamicResource CardBgBrush}"
+        BorderBrush="{DynamicResource BorderBrush}">
+    <StackPanel>
+        <TextBlock Text="MISURE ONDE RADIO" FontSize="11" FontWeight="Bold"
+                   Foreground="{DynamicResource TextSecondaryBrush}" />
+        <UniformGrid Rows="1" Margin="0,12,0,0">
+
+            <Border Margin="0,0,8,0" Padding="16" CornerRadius="8" Background="{DynamicResource ButtonBgBrush}">
+                <StackPanel HorizontalAlignment="Center">
+                    <TextBlock Text="SENSORE" FontSize="10" HorizontalAlignment="Center"
+                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                    <TextBlock Text="{Binding SensorText}" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center"
+                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                </StackPanel>
+            </Border>
+
+            <Border Margin="0,0,8,0" Padding="16" CornerRadius="8" Background="{DynamicResource ButtonBgBrush}">
+                <StackPanel HorizontalAlignment="Center">
+                    <TextBlock Text="POTENZA" FontSize="10" HorizontalAlignment="Center"
+                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                    <TextBlock Text="{Binding PowerText}" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center"
+                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                </StackPanel>
+            </Border>
+
+            <Border Margin="0,0,8,0" Padding="16" CornerRadius="8" Background="{DynamicResource ButtonBgBrush}">
+                <StackPanel HorizontalAlignment="Center">
+                    <TextBlock Text="POTENZA ASSOLUTA" FontSize="10" HorizontalAlignment="Center"
+                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                    <TextBlock Text="{Binding AbsolutePowerText}" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center"
+                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                </StackPanel>
+            </Border>
+
+            <Border Padding="16" CornerRadius="8" Background="{DynamicResource ButtonBgBrush}">
+                <StackPanel HorizontalAlignment="Center">
+                    <TextBlock Text="IS HAARP" FontSize="10" HorizontalAlignment="Center"
+                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                    <TextBlock Text="{Binding HaarpText}" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center"
+                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                </StackPanel>
+            </Border>
+
+        </UniformGrid>
+    </StackPanel>
+</Border>

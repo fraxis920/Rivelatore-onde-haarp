@@ -1,9 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 
 namespace DataHandler
 {
+    // Righe inviate dall'ESP32 (vedi Esp32_Code.ino):
+    //   Potenza: -45.20          -> RadioWave
+    //   Potenza: null            -> RadioWave senza segnale
+    //   Battery85                -> Battery
+    //   ERROR: blocco 3 mancante o corrotto  -> Error (anche senza '.' finale)
+    //   Nessun dato              -> NoData
     class Parser
     {
         private List<Token> TokenList = new();
@@ -22,9 +29,10 @@ namespace DataHandler
 
             return Current.Value switch
             {
-                "Frequenza" => ParseRadioWave(),
-                "ADC" => ParseBattery(),
-                "ERROR" => ParseError(),
+                "Potenza" => ParseRadioWave(),
+                "Battery" => ParseBattery(),
+                "ERROR"   => ParseError(),
+                "Nessun"  => ParseNoData(),
                 _ => throw new Exception(
                     $"Unexpected data type: {Current.Value}")
             };
@@ -51,11 +59,82 @@ namespace DataHandler
             Advance();
         }
 
-        private string ReadValue(string name, TokenType type)
+        private bool AtNumber =>
+            !AtEnd && (Current.Type == TokenType.IntValue || Current.Type == TokenType.FloatValue);
+
+        // InvariantCulture: con cultura it-IT "3.87" verrebbe letto come 387
+        private double ReadNumber(string name)
         {
+            if (!AtNumber)
+            {
+                throw new Exception(
+                    $"Expected number for '{name}', found " +
+                    (AtEnd ? "end of tokens." : $"{Current.Type}."));
+            }
+
+            return double.Parse(Advance().Value, CultureInfo.InvariantCulture);
+        }
+
+        private void EnsureEnd(string what)
+        {
+            if (!AtEnd)
+                throw new Exception($"Unexpected token after {what}: '{Current.Value}'.");
+        }
+
+        private RadioWave ParseRadioWave()
+        {
+            Advance();                    // "Potenza"
+            Expect(TokenType.Colon);
+
+            RadioWave radioWave = new RadioWave();
+
+            if (!AtEnd && Current.Type == TokenType.Identifier && Current.Value == "null")
+            {
+                Advance();
+                radioWave.Power = null;
+            }
+            else
+            {
+                radioWave.Power = ReadNumber("Potenza");
+            }
+
+            EnsureEnd("Potenza");
+
+            DebugLogger.Info("Parser",
+                $"RadioWave parsed: Power={(radioWave.Power.HasValue ? radioWave.Power.Value.ToString(CultureInfo.InvariantCulture) : "null")}");
+
+            return radioWave;
+        }
+
+        private Battery ParseBattery()
+        {
+            Advance();                    // "Battery"
+
+            // "Battery85" (formato dello sketch) oppure "Battery: 85"
+            if (!AtEnd && Current.Type == TokenType.Colon)
+                Advance();
+
+            Battery battery = new Battery
+            {
+                Charge = (float)ReadNumber("Battery")
+            };
+
+            EnsureEnd("Battery");
+
+            DebugLogger.Info("Parser", $"Battery parsed: Charge={battery.Charge}");
+
+            return battery;
+        }
+
+        private Error ParseError()
+        {
+            Advance();                    // "ERROR"
+            Expect(TokenType.Colon);
+
             var sb = new StringBuilder();
 
-            while (!AtEnd && Current.Type == TokenType.Identifier)
+            // il messaggio arriva fino a fine riga; un '.' finale e' facoltativo
+            while (!AtEnd && Current.Type != TokenType.Dot)
             {
                 if (sb.Length > 0)
                     sb.Append(' ');
@@ -63,128 +142,28 @@ namespace DataHandler
                 sb.Append(Advance().Value);
             }
 
-            string actualName = sb.ToString();
-
-            if (actualName != name)
-            {
-                throw new Exception($"Expected '{name}', found '{actualName}'.");
-            }
-
-            Expect(TokenType.Colon);
-
-            if (AtEnd || Current.Type != type)
-            {
-                throw new Exception(
-                    $"Expected {type} for '{name}', found " +
-                    (AtEnd ? "end of tokens." : $"{Current.Type}."));
-            }
-
-            return Advance().Value;
-        }
-
-        private RadioWave ParseRadioWave()
-        {
-            RadioWave radioWave = new RadioWave
-            {
-                Frequency = int.Parse(
-                    ReadValue("Frequenza", TokenType.IntValue)
-                ),
-
-                Amplitude = int.Parse(
-                    ReadValue("Ampiezza", TokenType.IntValue)
-                ),
-
-                Duration = long.Parse(
-                    ReadValue("Durata", TokenType.IntValue)
-                ),
-
-                Timestamp = int.Parse(
-                    ReadValue("Timestamp", TokenType.IntValue)
-                ),
-
-                Type = int.Parse(
-                    ReadValue("Type", TokenType.IntValue)
-                )
-            };
-
-            DebugLogger.Info(
-                "Parser",
-                $"RadioWave parsed: " +
-                $"Frequency={radioWave.Frequency}, " +
-                $"Amplitude={radioWave.Amplitude}, " +
-                $"Duration={radioWave.Duration}, " +
-                $"Timestamp={radioWave.Timestamp}, " +
-                $"Type={radioWave.Type}"
-            );
-
-            return radioWave;
-        }
-
-        private Battery ParseBattery()
-        {
-            Battery battery = new Battery
-            {
-                ADC = float.Parse(
-                    ReadValue("ADC Battery", TokenType.FloatValue)
-                ),
-
-                VBattery = float.Parse(
-                    ReadValue("Battery", TokenType.FloatValue)
-                ),
-
-                Charge = float.Parse(
-                    ReadValue("Charge", TokenType.FloatValue)
-                )
-            };
-
-            DebugLogger.Info(
-                "Parser",
-                $"Battery parsed: " +
-                $"ADC={battery.ADC}, " +
-                $"VBattery={battery.VBattery}, " +
-                $"Charge={battery.Charge}"
-            );
-
-            return battery;
-        }
-
-        private Error ParseError()
-        {
-            if (Current.Value != "ERROR")
-            {
-                throw new Exception(
-                    $"Expected 'ERROR', found '{Current.Value}'.");
-            }
-
-            Advance();
-            Expect(TokenType.Colon);
-
-            var sb = new StringBuilder();
-
-            while (AtEnd || Current.Type != TokenType.Dot)
-            {
-                if (AtEnd)
-                {
-                    throw new Exception(
-                        "Unexpected end of tokens while parsing ERROR message: missing terminating '.'.");
-                }
-
-                if (sb.Length > 0)
-                sb.Append(' ');
-
-                sb.Append(Advance().Value);
-            }
-
-            Advance(); 
+            if (!AtEnd)
+                Advance();                // '.' finale
 
             Error error = new Error
             {
-                Type = sb.ToString()
+                Type = sb.Length > 0 ? sb.ToString() : "sconosciuto"
             };
 
             DebugLogger.Info("Parser", $"Error parsed: Type={error.Type}");
 
             return error;
+        }
+
+        private NoData ParseNoData()
+        {
+            Advance();                    // "Nessun"
+
+            if (!AtEnd && Current.Value == "dato")
+                Advance();
+
+            EnsureEnd("Nessun dato");
+            return new NoData();
         }
     }
 }

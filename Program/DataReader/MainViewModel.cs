@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using System.IO.Ports;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -26,10 +27,8 @@ namespace DataHandler
         private bool _isDarkMode = true;
         private int _selectedTabIndex = 0; // 0 = Panoramica, 1 = Schema a Blocchi
 
-        // Dati batteria e ADC
+        // Dati batteria (lo sketch invia solo la percentuale: "Battery85")
         private float _batteryPercentage = 87f;
-        private float _batteryVoltage = 3.87f;
-        private float _adcVoltage = 2.94f;
 
         // Check dei singoli blocchi hardware
         private bool _microcontrollerOk = true;
@@ -40,16 +39,25 @@ namespace DataHandler
         private bool _antenna3Ok = true;
 
         // Misurazioni radiofrequenza
-        private double _frequencyMhz = 24;
-        private double _amplitude = 47282;
-        private double _durationSec = 2.61;
-        private string _band = "HF";
+        private double _power = 0;           // dBm
+        private double _absolutePower = 0;   // mW
+        // testi dei 4 blocchi: Sensore -> Potenza -> Potenza assoluta -> Is Haarp
+        private string _sensorText = "--";
+        private string _powerText = "--";
+        private string _absolutePowerText = "--";
+        private string _haarpText = "--";
 
         // Blocco selezionato nello schema per vederne i dettagli
         private HardwareBlock? _selectedBlock;
 
         // Thread per l'ascolto seriale in background
         private CancellationTokenSource? _serialCts;
+        private Task? _serialTask;
+
+        // Baud rate della seriale: deve coincidere con Serial.begin(115200) dello sketch ESP32
+        // e con il valore usato in Reader.cs. È l'unico punto da cambiare nel ViewModel:
+        // anche il testo dello schema a blocchi lo legge da qui.
+        private const int BaudRate = 115200;
 
         // FIX: usiamo lo stesso PortDetector di Reader.cs (filtrato per VID ESP32)
         // invece di prendere alla cieca la prima porta restituita da Windows.
@@ -160,18 +168,6 @@ namespace DataHandler
             }
         }
 
-        public float BatteryVoltage
-        {
-            get => _batteryVoltage;
-            set { _batteryVoltage = value; OnPropertyChanged(); }
-        }
-
-        public float AdcVoltage
-        {
-            get => _adcVoltage;
-            set { _adcVoltage = value; OnPropertyChanged(); }
-        }
-
         public double BatteryBarWidth => (BatteryPercentage / 100.0) * 160.0;
 
         // Flag di stato componenti
@@ -196,7 +192,7 @@ namespace DataHandler
                 _batteryOk = value; 
                 OnPropertyChanged(); 
                 OnPropertyChanged(nameof(BatteryStatusText));
-                UpdateBlockState("Batteria", value, value ? "OK" : "CRITICA", value ? $"Batteria Li-Po {BatteryVoltage}V (ADC: {AdcVoltage}V)" : "Tensione batteria fuori intervallo (min 3.2V)!");
+                UpdateBlockState("Batteria", value, value ? "OK" : "CRITICA", value ? $"Batteria Li-Po carica al {BatteryPercentage:F0}%" : "Carica batteria troppo bassa (<10%)!");
             }
         }
         public string BatteryStatusText => BatteryOk ? "OK" : "ERROR";
@@ -254,28 +250,40 @@ namespace DataHandler
         public string Antenna3Text => Antenna3Ok ? "OK" : "ERROR";
 
         // Letture radio
-        public double FrequencyMhz
+        public double Power
         {
-            get => _frequencyMhz;
-            set { _frequencyMhz = value; OnPropertyChanged(); }
+            get => _power;
+            set { _power = value; OnPropertyChanged(); }
         }
 
-        public double Amplitude
+        public double AbsolutePower
         {
-            get => _amplitude;
-            set { _amplitude = value; OnPropertyChanged(); }
+            get => _absolutePower;
+            set { _absolutePower = value; OnPropertyChanged(); }
         }
 
-        public double DurationSec
+        public string SensorText
         {
-            get => _durationSec;
-            set { _durationSec = value; OnPropertyChanged(); }
+            get => _sensorText;
+            set { _sensorText = value; OnPropertyChanged(); }
         }
 
-        public string Band
+        public string PowerText
         {
-            get => _band;
-            set { _band = value; OnPropertyChanged(); }
+            get => _powerText;
+            set { _powerText = value; OnPropertyChanged(); }
+        }
+
+        public string AbsolutePowerText
+        {
+            get => _absolutePowerText;
+            set { _absolutePowerText = value; OnPropertyChanged(); }
+        }
+
+        public string HaarpText
+        {
+            get => _haarpText;
+            set { _haarpText = value; OnPropertyChanged(); }
         }
 
         // Colori dinamici per gli indicatori
@@ -285,6 +293,19 @@ namespace DataHandler
         // Liste per il log e per lo schema a blocchi
         public ObservableCollection<LogEntry> LogEntries { get; }
         public ObservableCollection<HardwareBlock> HardwareBlocks { get; }
+
+        // Misure dello scarico: compaiono (e aggiornano i blocchi sensore) solo quando
+        // lo scarico e' finito e salvato su Excel
+        private readonly List<MeasurementRow> _downloadRows = new();
+        public ObservableCollection<MeasurementRow> Measurements { get; } = new();
+
+        // Ultima misura di ogni sensore (pin 34, 35, 32 dello sketch)
+        public ObservableCollection<SensorReading> Sensors { get; } = new()
+        {
+            new SensorReading(1, "Pin 34"),
+            new SensorReading(2, "Pin 35"),
+            new SensorReading(3, "Pin 32")
+        };
 
         public HardwareBlock? SelectedBlock
         {
@@ -299,12 +320,12 @@ namespace DataHandler
         private void InitializeHardwareBlocks()
         {
             HardwareBlocks.Add(new HardwareBlock { Name = "ESP32", Type = "Microcontrollore", StatusText = "OK", IsOk = true, Details = "Microcontrollore principale ESP32. Frequenza 240MHz, Flash 4MB." });
-            HardwareBlocks.Add(new HardwareBlock { Name = "Batteria", Type = "Alimentazione", StatusText = "OK", IsOk = true, Details = "Batteria Li-Po 3.7V / ADC Pin A3. Tensione: 3.87V, Carica: 87%." });
+            HardwareBlocks.Add(new HardwareBlock { Name = "Batteria", Type = "Alimentazione", StatusText = "OK", IsOk = true, Details = "Batteria Li-Po 3.7V. Carica: 87%." });
             HardwareBlocks.Add(new HardwareBlock { Name = "ACC", Type = "Sensore", StatusText = "OK", IsOk = true, Details = "Sensore Accelerometro/Inclinazione collegato a ESP32." });
             HardwareBlocks.Add(new HardwareBlock { Name = "Antenna 1 (3MHz)", Type = "Antenna HF", StatusText = "OK", IsOk = true, Details = "Modulo Antenna 3 MHz collegato al Pin analogico A0." });
             HardwareBlocks.Add(new HardwareBlock { Name = "Antenna 2 (10MHz)", Type = "Antenna HF", StatusText = "OK", IsOk = true, Details = "Modulo Antenna 10 MHz collegato al Pin analogico A1." });
             HardwareBlocks.Add(new HardwareBlock { Name = "Antenna 3 (24MHz)", Type = "Antenna HF", StatusText = "OK", IsOk = true, Details = "Modulo Antenna 24 MHz collegato al Pin analogico A2." });
-            HardwareBlocks.Add(new HardwareBlock { Name = "Interfaccia PC", Type = "Comunicazione", StatusText = "OK", IsOk = true, Details = "Connessione seriale USB (UART COM @ 9600 Baud)." });
+            HardwareBlocks.Add(new HardwareBlock { Name = "Interfaccia PC", Type = "Comunicazione", StatusText = "OK", IsOk = true, Details = $"Connessione seriale USB (UART COM @ {BaudRate} Baud)." });
         }
 
         public void AddLog(string level, string message)
@@ -388,21 +409,75 @@ namespace DataHandler
         {
             // stoppo eventuali letture precedenti in background
             _serialCts?.Cancel();
+            Task? previous = _serialTask;
+
             _serialCts = new CancellationTokenSource();
             CancellationToken token = _serialCts.Token;
 
             string portToOpen = SelectedPort;
 
-            Task.Run(() => ListenToSerialPort(portToOpen, token), token);
+            _serialTask = Task.Run(() =>
+            {
+                // aspetto che il listener precedente abbia chiuso la porta, altrimenti
+                // la nuova Open() fallirebbe (porta ancora occupata) e resteremmo offline
+                try { previous?.Wait(); } catch { }
+
+                if (token.IsCancellationRequested)
+                    return;
+
+                ListenToSerialPort(portToOpen, token);
+            });
+        }
+
+        // Handshake con l'ESP32: il PC manda "Connected", l'ESP32 risponde "Received".
+        private bool Handshake(SerialPort serial, CancellationToken token, int maxAttempts = 15)
+        {
+            if (!serial.IsOpen)
+                return false;
+
+            int originalTimeout = serial.ReadTimeout;
+            serial.ReadTimeout = 1500; // l'ESP32 aspetta 1 s, qui ho un po' di margine
+
+            try
+            {
+                for (int attempt = 1; attempt <= maxAttempts && !token.IsCancellationRequested; attempt++)
+                {
+                    try
+                    {
+                        serial.DiscardInBuffer();
+                        serial.WriteLine("Connected");
+                        DebugLogger.SentLine("Connected");
+
+                        string reply = serial.ReadLine().Trim();
+                        DebugLogger.ReceivedLine(reply);
+
+                        if (reply == "Received")
+                        {
+                            AddLog("INFO", $"Handshake riuscito al tentativo {attempt}.");
+                            return true;
+                        }
+                    }
+                    catch (TimeoutException)
+                    {
+                        // nessuna risposta in tempo: riprovo
+                    }
+
+                    if (!token.IsCancellationRequested)
+                        AddLog("WARNING", $"Handshake fallito (tentativo {attempt}/{maxAttempts}).");
+                }
+
+                return false; // dopo tutti i tentativi falliti NON è connesso
+            }
+            finally
+            {
+                serial.ReadTimeout = originalTimeout;
+            }
         }
 
         private void ListenToSerialPort(string portName, CancellationToken token)
         {
             if (string.IsNullOrEmpty(portName))
             {
-                // FIX: prima si usciva in silenzio senza avvisare nessuno. Ora
-                // segnaliamo esplicitamente che non c'è nessuna porta valida,
-                // così lo stato "DISCONNESSO" in UI è coerente con la realtà.
                 _dispatcher.Invoke(() =>
                 {
                     IsConnected = false;
@@ -414,7 +489,7 @@ namespace DataHandler
             SerialPort? serial = null;
             try
             {
-                serial = new SerialPort(portName, 9600)
+                serial = new SerialPort(portName, BaudRate)
                 {
                     DtrEnable = true,
                     RtsEnable = true,
@@ -424,66 +499,151 @@ namespace DataHandler
 
                 serial.Open();
 
-                // FIX: l'apertura riuscita della porta seriale NON significa che
-                // dall'altra parte ci sia davvero l'ESP32 collegato e funzionante:
-                // Windows apre volentieri una COM anche se il dispositivo è muto,
-                // scollegato subito dopo, o è un altro device che risponde a caso.
-                // Non impostiamo più IsConnected = true qui: lo facciamo solo dopo
-                // aver ricevuto il primo pacchetto di dati realmente valido.
                 _dispatcher.Invoke(() =>
                 {
-                    OperatingStatus = "IN ATTESA DATI";
-                    AddLog("INFO", $"Porta {portName} aperta, in attesa di dati dal dispositivo...");
+                    OperatingStatus = "HANDSHAKE...";
+                    AddLog("INFO", $"Porta {portName} aperta, avvio handshake...");
                 });
 
-                bool firstValidDataReceived = false;
+                // l'apertura della COM resetta l'ESP32 (DTR): aspetto che riparta
+                Thread.Sleep(1500);
+
+                // "CONNESSO" solo se l'ESP32 risponde davvero all'handshake
+                if (!Handshake(serial, token))
+                {
+                    if (!token.IsCancellationRequested)
+                    {
+                        _dispatcher.Invoke(() =>
+                        {
+                            IsConnected = false;
+                            AddLog("ERROR", $"Handshake fallito su {portName}: l'ESP32 non risponde.");
+                        });
+                    }
+                    return; // il finally chiude la porta
+                }
+
+                _dispatcher.Invoke(() =>
+                {
+                    IsConnected = true;
+                    AddLog("INFO", $"Handshake riuscito: ESP32 connesso su {portName} @ {BaudRate} baud.");
+                });
 
                 Lexer lexer = new Lexer();
                 Parser parser = new Parser();
                 DataCalculator calculator = new DataCalculator();
                 ExcelWriter excelWriter = new ExcelWriter();
 
+                // false se almeno una riga dello scarico corrente non è stata elaborata
+                bool downloadOk = true;
+
+                // le misure arrivano a gruppi di 3 (pin 34, 35, 32): il numero d'ordine
+                // della riga nello scarico dice da quale sensore arriva
+                int sampleIndex = 0;
+
                 while (!token.IsCancellationRequested && serial.IsOpen)
                 {
+                    string line = string.Empty;
+
                     try
                     {
-                        string line = serial.ReadLine();
-                        if (string.IsNullOrWhiteSpace(line))
+                        line = serial.ReadLine().Trim();
+                        if (line.Length == 0)
                             continue;
 
-                        lexer.Set(line);
+                        // eco dell'handshake (se il PC ha mandato "Connected" più volte)
+                        if (line == "Received")
+                            continue;
+
+                        if (line == "END")
+                        {
+                            bool saved = downloadOk;
+
+                            if (saved)
+                            {
+                                // un solo salvataggio Excel per tutto lo scarico
+                                try
+                                {
+                                    int rows = excelWriter.PendingCount;
+                                    excelWriter.Flush();
+                                    AddLog("INFO", $"{rows} misure salvate su Excel.");
+                                }
+                                catch (Exception ex)
+                                {
+                                    saved = false;
+                                    _dispatcher.Invoke(() => _downloadRows.Clear());
+                                    DebugLogger.Error("ExcelWriter", $"Errore salvataggio Excel: {ex.Message}");
+                                    AddLog("ERROR", $"Errore salvataggio Excel: {ex.Message}");
+                                }
+                            }
+                            else
+                            {
+                                excelWriter.DiscardPending();
+                                _dispatcher.Invoke(() => _downloadRows.Clear());
+                            }
+
+                            // tabella e blocchi sensore si aggiornano solo a salvataggio riuscito
+                            if (saved)
+                                _dispatcher.Invoke(() => CommitDownload());
+
+                            if (saved)
+                            {
+                                // "Ok" all'ESP32 solo a scarico salvato, così può svuotare la
+                                // memoria senza perdere dati
+                                serial.WriteLine("Ok");
+                                DebugLogger.Info("SerialListener", $"Comando Ok inviato alla porta {portName}");
+                                AddLog("INFO", "Scarico dati completato.");
+                            }
+                            else
+                            {
+                                AddLog("ERROR", "Scarico completato con errori: Ok non inviato, i dati restano sull'ESP32.");
+                            }
+
+                            downloadOk = true;
+                            sampleIndex = 0;
+                            continue;
+                        }
+
+                        lexer.Set(line + " "); // lo spazio finale: il lexer non legge l'ultimo carattere
                         lexer.StartLexing();
                         lexer.ResetVariable();
 
-                        if (IsRadioWaveComplete(lexer.TokenList) || IsErrorComplete(lexer.TokenList) || IsBatteryComplete(lexer.TokenList))
+                        parser.Set(lexer.TokenList);
+                        Data dataParsed = parser.StartParsing();
+                        lexer.ResetList();
+
+                        // "Battery.." apre sempre uno scarico: riparto dal sensore 1
+                        if (dataParsed is Battery)
                         {
-                            parser.Set(lexer.TokenList);
-                            Data dataParsed = parser.StartParsing();
-                            lexer.ResetList();
-
-                            // qua aggiorniamo l'interfaccia principale al volo
-                            _dispatcher.Invoke(() =>
-                            {
-                                if (!firstValidDataReceived)
-                                {
-                                    firstValidDataReceived = true;
-                                    IsConnected = true;
-                                    AddLog("INFO", $"Dispositivo confermato sulla porta {portName} @ 9600 Baud.");
-                                }
-
-                                ProcessTelemetryData(dataParsed, calculator, excelWriter);
-                            });
+                            downloadOk = true;
+                            sampleIndex = 0;
+                            excelWriter.DiscardPending();
                         }
+
+                        int sensor = sampleIndex % 3 + 1;
+                        if (dataParsed is RadioWave)
+                            sampleIndex++;
+
+                        // qua aggiorniamo l'interfaccia principale al volo
+                        _dispatcher.Invoke(() => ProcessTelemetryData(dataParsed, calculator, excelWriter, sensor));
                     }
                     catch (TimeoutException)
                     {
-                        // timeout normale quando non arrivano dati seriali:
-                        // se non abbiamo MAI ricevuto dati validi, restiamo onestamente
-                        // "non connessi" invece di mostrare un falso positivo.
+                        // timeout normale quando l'ESP32 non sta mandando dati
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is InvalidOperationException || ex is UnauthorizedAccessException)
+                    {
+                        // cavo scollegato o porta persa: esco, il finally mette DISCONNESSO
+                        DebugLogger.Error("SerialListener", $"Porta {portName} persa: {ex.Message}");
+                        break;
                     }
                     catch (Exception ex)
                     {
-                        DebugLogger.Error("SerialListener", $"Errore lettura seriale: {ex.Message}");
+                        // riga malformata: la salto, ma niente Ok finale (i dati restano sull'ESP32)
+                        lexer.ResetVariable();
+                        lexer.ResetList();
+                        downloadOk = false;
+                        DebugLogger.Error("SerialListener", $"Riga non valida \"{line}\"", ex);
+                        AddLog("ERROR", $"Riga non valida: {ex.Message}");
                     }
                 }
             }
@@ -501,8 +661,8 @@ namespace DataHandler
                 if (serial?.IsOpen == true)
                 {
                     serial.Close();
-                    serial.Dispose();
                 }
+                serial?.Dispose();
 
                 _dispatcher.Invoke(() =>
                 {
@@ -515,97 +675,77 @@ namespace DataHandler
             }
         }
 
-        private void ProcessTelemetryData(Data dataParsed, DataCalculator calculator, ExcelWriter excelWriter)
+        // Accumula la riga per Excel e per la tabella (il salvataggio vero e la
+        // visualizzazione avvengono a "END", vedi CommitDownload).
+        private void ProcessTelemetryData(Data dataParsed, DataCalculator calculator, ExcelWriter excelWriter, int sensor)
         {
             if (dataParsed is Battery b)
             {
-                AdcVoltage = b.ADC;
-                BatteryVoltage = b.VBattery;
+                _downloadRows.Clear(); // "Battery.." apre un nuovo scarico
                 BatteryPercentage = b.Charge;
-                BatteryOk = b.VBattery >= 3.2f;
-                AddLog("INFO", $"Telemetria batteria: {BatteryVoltage:F2}V (ADC: {AdcVoltage:F2}V) - {BatteryPercentage:F0}%");
+                BatteryOk = b.Charge >= 10f;
+                AddLog("INFO", $"Telemetria batteria: {BatteryPercentage:F0}%");
             }
             else if (dataParsed is RadioWave rw)
             {
                 RadioMeasurements? measurements = calculator.Calculate(rw);
                 if (measurements != null)
                 {
-                    FrequencyMhz = measurements.FrequencyMHz;
-                    Amplitude = rw.Amplitude;
-                    DurationSec = measurements.DurationSeconds;
-                    Band = measurements.Band;
-
-                    try
+                    _downloadRows.Add(new MeasurementRow
                     {
-                        excelWriter.Write(rw, measurements);
-                    }
-                    catch (Exception ex)
-                    {
-                        DebugLogger.Error("ExcelWriter", $"Errore salvataggio Excel: {ex.Message}");
-                    }
+                        Sensor = sensor,
+                        PowerDbm = measurements.PowerDbm,
+                        AbsolutePowerMw = measurements.AbsolutePowerMilliwatt,
+                        IsHaarp = measurements.IsHaarp
+                    });
 
-                    AddLog("INFO", $"Onda Radio: Freq {FrequencyMhz:F0}MHz | Amp {Amplitude:F0} | Banda {Band}");
+                    excelWriter.Add(rw, measurements, sensor);
                 }
             }
             else if (dataParsed is Error err)
             {
-                AddLog("ERROR", $"Errore hardware dal microcontrollore: {err.Type}");
+                AddLog("ERROR", $"Errore dal microcontrollore: {err.Type}");
+            }
+            else if (dataParsed is NoData)
+            {
+                AddLog("INFO", "L'ESP32 non ha dati da scaricare.");
             }
         }
 
-        private bool IsRadioWaveComplete(List<Token> tokens)
+        // Chiamato a fine scarico, solo se l'Excel e' stato salvato: riempie la tabella
+        // e porta in primo piano l'ultima misura di ogni sensore.
+        private void CommitDownload()
         {
-            bool frequency = false, amplitude = false, duration = false, timestamp = false, type = false;
-            for (int i = 0; i < tokens.Count - 2; i++)
+            if (_downloadRows.Count == 0)
+                return;
+
+            foreach (MeasurementRow row in _downloadRows)
             {
-                if (tokens[i].Type != TokenType.Identifier) continue;
-
-                switch (tokens[i].Value)
-                {
-                    case "Frequenza":
-                        if (tokens[i + 2].Type == TokenType.IntValue) frequency = true;
-                        break;
-                    case "Ampiezza":
-                        if (tokens[i + 2].Type == TokenType.IntValue) amplitude = true;
-                        break;
-                    case "Durata":
-                        if (tokens[i + 2].Type == TokenType.IntValue) duration = true;
-                        break;
-                    case "Timestamp":
-                        if (tokens[i + 2].Type == TokenType.IntValue) timestamp = true;
-                        break;
-                    case "Type":
-                        if (tokens[i + 2].Type == TokenType.IntValue) type = true;
-                        break;
-                }
+                Measurements.Add(row);
+                if (Measurements.Count > 5000)
+                    Measurements.RemoveAt(0);
             }
-            return frequency && amplitude && duration && timestamp && type;
-        }
 
-        private bool IsErrorComplete(List<Token> tokens)
-        {
-            bool err = false, errType = false;
-            foreach (Token token in tokens)
+            foreach (SensorReading reading in Sensors)
             {
-                if (token.Type != TokenType.Identifier && token.Type != TokenType.Dot) continue;
-                if (token.Value == "ERROR") err = true;
-                if (token.Value == ".") errType = true;
+                MeasurementRow? last = _downloadRows.FindLast(r => r.Sensor == reading.Number);
+                if (last != null)
+                    reading.Update(last);
             }
-            return err && errType;
-        }
 
-        private bool IsBatteryComplete(List<Token> tokens)
-        {
-            bool adcComplete = false, batteryComplete = false, chargeComplete = false;
-            for (int i = 0; i < tokens.Count - 1; i++)
-            {
-                if (tokens[i].Type != TokenType.Identifier) continue;
+            // ultima misura in assoluto (card singole Potenza / Potenza assoluta / Haarp)
+            MeasurementRow latest = _downloadRows[^1];
+            Power = latest.AbsolutePowerMw.HasValue ? latest.PowerDbm ?? 0 : 0;
+            AbsolutePower = latest.AbsolutePowerMw ?? 0;
 
-                if (tokens[i].Value == "ADC" && tokens[i + 3].Type == TokenType.FloatValue) adcComplete = true;
-                if (tokens[i].Value == "Battery" && tokens[i + 2].Type == TokenType.FloatValue) batteryComplete = true;
-                if (tokens[i].Value == "Charge" && tokens[i + 2].Type == TokenType.FloatValue) chargeComplete = true;
-            }
-            return adcComplete && batteryComplete && chargeComplete;
+            // i 4 blocchi, nell'ordine: Sensore, Potenza, Potenza assoluta, Is Haarp
+            SensorText = latest.SensorText;
+            PowerText = latest.PowerText;
+            AbsolutePowerText = latest.AbsolutePowerText;
+            HaarpText = latest.Haarp;
+
+            AddLog("INFO", $"Scarico: {_downloadRows.Count} misure, ultima: {latest.SensorText} {latest.PowerText}.");
+            _downloadRows.Clear();
         }
 
         public void ToggleTheme()

@@ -4,34 +4,30 @@ namespace DataHandler
     {
     }
 
+    // "Battery85" -> Charge = 85
     class Battery : Data
     {
-        public float ADC { get; set; }
-        public float VBattery { get; set; }
         public float Charge { get; set; }
     }
 
+    // "Potenza: -45.20" -> Power = -45.20 (dBm)
+    // "Potenza: null"   -> Power = null    (sensore senza segnale)
     class RadioWave : Data
     {
-        public int Frequency { get; set; }
-        public int Amplitude { get; set; }
-        public long Duration { get; set; }
-        public int Timestamp { get; set; }
-        public int Type { get; set; }
+        public double? Power { get; set; }
     }
+
+    // "Nessun dato": l'ESP32 non ha niente da scaricare
+    class NoData : Data
+    {
+    }
+
     public class RadioMeasurements : Data
     {
-        public double Period { get; set; }
-        public double Wavelength { get; set; }
-        public double DurationSeconds { get; set; }
-        public double CycleCount { get; set; }
-        public double RelativePower { get; set; }
-        public double NormalizedAmplitude { get; set; }
-        public double FrequencyHz { get; set; }
-        public double FrequencyKHz { get; set; }
-        public double FrequencyMHz { get; set; }
-        public double FrequencyGHz { get; set; }
-        public string Band { get; set; } = string.Empty;
+        public double? PowerDbm { get; set; }
+        // null = potenza fuori range (lettura non valida): non e' un numero utilizzabile
+        public double? AbsolutePowerMilliwatt { get; set; }
+        public bool IsHaarp { get; set; }
     }
 
     class Status : Data
@@ -41,7 +37,7 @@ namespace DataHandler
         public Parameters? Antenna2 { get; set; }
         public Parameters? Antenna3 { get; set; }
     }
-    
+
     class Parameters
     {
         public bool Functionality { get; set; }

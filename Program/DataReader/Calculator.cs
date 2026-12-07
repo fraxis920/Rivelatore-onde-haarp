@@ -2,8 +2,14 @@ namespace DataHandler
 {
     public class DataCalculator
     {
-        private const double SpeedOfLight = 299792458.0;
+        // Intervallo plausibile della potenza in dBm. Il sensore (mV / 25 - 84) con
+        // l'ADC dell'ESP32 (0..3300 mV) produce da -84 a circa +48 dBm: fuori da questo
+        // intervallo la lettura e' sbagliata. Senza controllo Math.Pow(10, dBm / 10)
+        // restituisce Infinity (es. 2.600.000 dBm), che non si puo' salvare ne' mostrare.
+        private const double MinValidDbm = -100.0;
+        private const double MaxValidDbm = 60.0;
 
+        // Calcola le grandezze derivate dalla riga "Potenza: <dBm>".
         public RadioMeasurements? Calculate(Data data)
         {
             DebugLogger.Enter("DataCalculator", "Calculate");
@@ -19,90 +25,41 @@ namespace DataHandler
                 return null;
             }
 
-            if (wave.Frequency <= 0)
+            double? absoluteMilliwatt;
+
+            if (!wave.Power.HasValue)
             {
-                DebugLogger.Error(
-                    "DataCalculator",
-                    $"Invalid frequency: {wave.Frequency}"
-                );
-
-                DebugLogger.Exit("DataCalculator", "Calculate", null);
-                return null;
+                // "Potenza: null" = nessun segnale = potenza zero
+                absoluteMilliwatt = 0.0;
             }
-
-            double frequencyMHz = wave.Frequency;
-            double frequencyHz = frequencyMHz * 1_000_000.0;
-            double frequencyKHz = frequencyMHz * 1_000.0;
-            double frequencyGHz = frequencyMHz / 1_000.0;
-
-            double period = 1.0 / frequencyHz;
-            double wavelength = SpeedOfLight / frequencyHz;
-            double durationSeconds = wave.Duration / 1_000_000.0;
-            double cycleCount = frequencyHz * durationSeconds;
-            double relativePower = Math.Pow(wave.Amplitude, 2);
-            double normalizedAmplitude = wave.Amplitude / 65535.0;
-
-            string band = CalculateBand(frequencyHz);
+            else if (wave.Power.Value < MinValidDbm || wave.Power.Value > MaxValidDbm)
+            {
+                DebugLogger.Warning(
+                    "DataCalculator",
+                    $"Potenza fuori range: {wave.Power.Value} dBm (valido {MinValidDbm}..{MaxValidDbm})"
+                );
+                absoluteMilliwatt = null;
+            }
+            else
+            {
+                double mw = Math.Pow(10.0, wave.Power.Value / 10.0);
+                absoluteMilliwatt = double.IsFinite(mw) ? mw : null;
+            }
 
             RadioMeasurements measurements = new RadioMeasurements
             {
-                Period = period,
-                Wavelength = wavelength,
-                DurationSeconds = durationSeconds,
-                CycleCount = cycleCount,
-                RelativePower = relativePower,
-                NormalizedAmplitude = normalizedAmplitude,
-                FrequencyHz = frequencyHz,
-                FrequencyKHz = frequencyKHz,
-                FrequencyMHz = frequencyMHz,
-                FrequencyGHz = frequencyGHz,
-                Band = band
+                PowerDbm = wave.Power,
+                AbsolutePowerMilliwatt = absoluteMilliwatt,
+                IsHaarp = absoluteMilliwatt == 0.0
             };
 
-            DebugLogger.Data("DataCalculator", "FrequencyHz", measurements.FrequencyHz);
-            DebugLogger.Data("DataCalculator", "FrequencyKHz", measurements.FrequencyKHz);
-            DebugLogger.Data("DataCalculator", "FrequencyMHz", measurements.FrequencyMHz);
-            DebugLogger.Data("DataCalculator", "FrequencyGHz", measurements.FrequencyGHz);
-            DebugLogger.Data("DataCalculator", "Period", measurements.Period);
-            DebugLogger.Data("DataCalculator", "Wavelength", measurements.Wavelength);
-            DebugLogger.Data("DataCalculator", "DurationSeconds", measurements.DurationSeconds);
-            DebugLogger.Data("DataCalculator", "CycleCount", measurements.CycleCount);
-            DebugLogger.Data("DataCalculator", "RelativePower", measurements.RelativePower);
-            DebugLogger.Data("DataCalculator", "NormalizedAmplitude", measurements.NormalizedAmplitude);
-            DebugLogger.Data("DataCalculator", "Band", measurements.Band);
+            DebugLogger.Data("DataCalculator", "PowerDbm", measurements.PowerDbm);
+            DebugLogger.Data("DataCalculator", "AbsolutePowerMilliwatt", measurements.AbsolutePowerMilliwatt);
+            DebugLogger.Data("DataCalculator", "IsHaarp", measurements.IsHaarp);
 
             DebugLogger.Exit("DataCalculator", "Calculate", measurements);
 
             return measurements;
-        }
-
-        private string CalculateBand(double frequency)
-        {
-            if (frequency >= 3_000 && frequency < 30_000)
-                return "VLF";
-
-            if (frequency >= 30_000 && frequency < 300_000)
-                return "LF";
-
-            if (frequency >= 300_000 && frequency < 3_000_000)
-                return "MF";
-
-            if (frequency >= 3_000_000 && frequency < 30_000_000)
-                return "HF";
-
-            if (frequency >= 30_000_000 && frequency < 300_000_000)
-                return "VHF";
-
-            if (frequency >= 300_000_000 && frequency < 3_000_000_000)
-                return "UHF";
-
-            if (frequency >= 3_000_000_000 && frequency < 30_000_000_000)
-                return "SHF";
-
-            if (frequency >= 30_000_000_000 && frequency <= 300_000_000_000)
-                return "EHF";
-
-            return "Unknown";
         }
     }
 }

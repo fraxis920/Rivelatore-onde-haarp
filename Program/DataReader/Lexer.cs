@@ -40,17 +40,26 @@ namespace DataHandler
        private char PeekChar(int offset) => data[Cursor.Position + offset];
        private void ResetString() => word = "";
        private bool IsOutOfRange() => Cursor.Position+1 >= data.Length;
+       // '-' davanti a una cifra e' il segno di un numero negativo (es. "Potenza: -45.20"),
+       // in tutti gli altri casi resta un carattere da scartare.
+       private bool IsMinusSign()
+       {
+            return CurrentChar() == '-'
+                   && Cursor.Position + 1 < data.Length
+                   && char.IsDigit(PeekChar(1));
+       }
+
        private bool IsUnwanted()
        {
-            return CurrentChar() == '|' 
-                   || CurrentChar() == '-' 
-                   || CurrentChar() == '=' 
-                   || CurrentChar() == '_' 
+            return (CurrentChar() == '-' && !IsMinusSign())
+                   || CurrentChar() == '|'
+                   || CurrentChar() == '='
+                   || CurrentChar() == '_'
                    || CurrentChar() == '%'
-                   || CurrentChar() == '[' 
-                   ||CurrentChar() == ']'
+                   || CurrentChar() == '['
+                   || CurrentChar() == ']'
                    || (CurrentChar() == 'V' && char.IsWhiteSpace(PeekChar(1)));
-       } 
+       }
 
         public void StartLexing()
         {
@@ -88,7 +97,10 @@ namespace DataHandler
             else if(char.IsNumber(CurrentChar())) 
                 StoreIntValue();
 
-            else if(PeekChar(1) == ':' || PeekChar(1) == '.' || char.IsWhiteSpace(PeekChar(1))) 
+            // l'identificatore finisce anche quando una lettera e' seguita da una cifra:
+            // "Battery85" -> Identifier "Battery" + IntValue "85"
+            else if(PeekChar(1) == ':' || PeekChar(1) == '.' || char.IsWhiteSpace(PeekChar(1))
+                    || (char.IsLetter(CurrentChar()) && char.IsDigit(PeekChar(1)))) 
                 StoreToken(TokenType.Identifier);         
         }
 

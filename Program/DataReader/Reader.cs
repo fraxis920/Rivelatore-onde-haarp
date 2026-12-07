@@ -1,8 +1,10 @@
 using System.IO.Ports;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Management;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace DataHandler
 {
@@ -10,9 +12,9 @@ namespace DataHandler
     {
         private static readonly string[] Esp32VendorIds =
         {
-            "VID_303A", 
-            "VID_10C4", 
-            "VID_1A86"  
+            "VID_303A",
+            "VID_10C4",
+            "VID_1A86"
         };
 
         // Ritorna tutte le porte COM viste da Windows, con nome e PnP ID grezzi.
@@ -47,10 +49,8 @@ namespace DataHandler
             return devices;
         }
 
-        // FIX: metodo pubblico e riusabile. Filtra SOLO le porte con VID
-        // effettivamente compatibile con l'ESP32, escludendo esplicitamente
-        // altri microcontrollori (es. Arduino Uno "VID_2341") che potrebbero
-        // essere collegati insieme e generare falsi positivi / ambiguità.
+        // Filtra SOLO le porte con VID compatibile con l'ESP32, escludendo
+        // altri microcontrollori (es. Arduino Uno "VID_2341").
         public List<(string Port, string Name, string PnpId)> FindEsp32Ports()
         {
             var all = FindCandidatePorts();
@@ -100,6 +100,14 @@ namespace DataHandler
     {
         private SerialPort? serial;
 
+        public event Action<bool>? ConnectionChanged;
+        public event Action<string, string>? LogRaised; // (livello, messaggio)
+
+        private void RaiseLog(string level, string message)
+        {
+            LogRaised?.Invoke(level, message);
+        }
+
         public void CheckPort()
         {
             PortDetector detector = new PortDetector();
@@ -108,10 +116,6 @@ namespace DataHandler
 
             if (port == null)
             {
-                // FIX: prima si arrivava comunque a StartReading(null), che avrebbe
-                // creato un SerialPort con nome null e sarebbe fallito con una
-                // NullReferenceException/ArgumentNullException invece di un errore
-                // chiaro "dispositivo non collegato".
                 DebugLogger.Error("PortDetector", "Porta non trovata. Collegare il dispositivo.");
                 return;
             }
@@ -121,11 +125,11 @@ namespace DataHandler
 
         public void StartReading(string port)
         {
-            serial = new SerialPort(port, 9600)
+            serial = new SerialPort(port, 115200)
             {
                 DtrEnable = true,
                 RtsEnable = true,
-                ReadTimeout = 2000,
+                ReadTimeout = 10000,
                 NewLine = "\n"
             };
 
@@ -137,127 +141,73 @@ namespace DataHandler
                 // Attendere il reset provocato dall'apertura della COM
                 Thread.Sleep(1500);
 
-
                 Lexer lexer = new Lexer();
                 Parser parser = new Parser();
                 ExcelWriter excelWriter = new ExcelWriter();
 
-                while (serial.IsOpen)
+                // per ora il "pulsante" è la lettura del tasto E da tastiera
+                if (IsKeyEPressed())
                 {
+                    if (!Connected())
+                    {
+                        DebugLogger.Error("Reader", "Handshake fallito: l'ESP32 non ha risposto.");
+                        RaiseLog("ERROR", "Handshake fallito: l'ESP32 non ha risposto.");
+                        return; // il finally chiude la porta
+                    }
+
+                    string line = serial.ReadExisting();
+
                     try
                     {
-                        string line = serial.ReadLine();
+                        //dividi la stringa in token
                         lexer.Set(line);
                         lexer.StartLexing();
                         lexer.ResetVariable();
-                        if(IsRadioWaveComplete(lexer.TokenList) || IsErrorComplete(lexer.TokenList) || IsBatteryComplete(lexer.TokenList))
-                        {
-                            parser.Set(lexer.TokenList);
-                            Data data;
-                            data = parser.StartParsing();
-                            lexer.ResetList();
 
-                            DataCalculator calculator = new DataCalculator();
-                            RadioMeasurements? measurements = calculator.Calculate(data);
+                        parser.Set(lexer.TokenList);
 
-                            excelWriter.Write(data, measurements);
+                        Data data = parser.StartParsing();
+                        lexer.ResetList();
 
-                        }
+                        DataCalculator calculator = new DataCalculator();
+                        RadioMeasurements? measurements = calculator.Calculate(data);
+
+                        excelWriter.Add(data, measurements, 1);
+                        excelWriter.Flush();
+
+                        serial.WriteLine("Ok");  
+                        DebugLogger.Info("Reader", $"Comando ok inviato alla porta {port}");                     
                     }
-                    catch (TimeoutException ex)
+                    catch (Exception ex)
                     {
-                        throw new Exception($"{ex}");
+                        // una riga malformata non deve interrompere tutto lo scarico
+                        DebugLogger.Error("Reader", $"Riga non valida \"{line}\"", ex);
+                        RaiseLog("ERROR", $"Riga non valida: {ex.Message}");
                     }
                 }
+
+                RaiseLog("INFO", "Scarico dati completato.");
+
+            }
+            catch (TimeoutException ex)
+            {
+                DebugLogger.Error("Reader", "Timeout in lettura seriale", ex);
+                RaiseLog("ERROR", "Timeout: l'ESP32 non risponde più.");
             }
             catch (Exception ex)
             {
                 DebugLogger.Error("Reader", $"{ex}");
+                RaiseLog("ERROR", ex.Message);
             }
             finally
             {
                 if (serial?.IsOpen == true)
                     serial.Close();
+
+                ConnectionChanged?.Invoke(false);
             }
         }
-        private bool IsRadioWaveComplete(List<Token> tokens)
-        {
-            bool frequency = false;
-            bool amplitude = false;
-            bool duration = false;
-            bool timestamp = false;
-            bool type = false;
-            
-            for (int i = 0; i < tokens.Count - 2; i++)
-            {
-                if (tokens[i].Type != TokenType.Identifier)
-                    continue;
 
-                switch (tokens[i].Value)
-                {
-                    case "Frequenza":
-                        if (tokens[i + 2].Type == TokenType.IntValue)
-                            frequency = true;
-                        break;
-
-                    case "Ampiezza":
-                        if (tokens[i + 2].Type == TokenType.IntValue)
-                            amplitude = true;
-                        break;
-
-                    case "Durata":
-                        if (tokens[i + 2].Type == TokenType.IntValue)
-                            duration = true;
-                        break;
-
-                    case "Timestamp":
-                        if (tokens[i + 2].Type == TokenType.IntValue)
-                            timestamp = true;
-                        break;
-
-                    case "Type":
-                        if (tokens[i + 2].Type == TokenType.IntValue)
-                            type = true;
-                        break;
-                }
-            }
-            bool result  =  frequency &&
-                            amplitude &&
-                            duration &&
-                            timestamp &&
-                            type;
-
-            DebugLogger.Debug("Reader", $"IsRadioWaveComplete: {result}");
-
-            return result;
-        }
-        private bool IsErrorComplete(List<Token> tokens)
-        {
-            bool Error = false;
-            bool ErrorType = false;
-
-            foreach (Token token in tokens)
-            {
-                if (token.Type != TokenType.Identifier && token.Type != TokenType.Dot)
-                    continue;
-
-                switch (token.Value)
-                {
-                   case "ERROR":
-                        Error = true;
-                        break;
-                    case ".":
-                        ErrorType = true;
-                        break;
-                }
-            }
-
-            bool result = Error && ErrorType;
-
-            DebugLogger.Debug("Reader", $"IsErrorComplete: {result}");
-            
-            return  result;
-        }
 
         private bool IsBatteryComplete(List<Token> tokens)
         {
@@ -271,29 +221,100 @@ namespace DataHandler
                     continue;
 
                 if (tokens[i].Value == "ADC" &&
+                    i + 3 < tokens.Count &&
                     tokens[i + 3].Type == TokenType.FloatValue)
                 {
                     adcComplete = true;
                 }
 
                 if (tokens[i].Value == "Battery" &&
+                    i + 2 < tokens.Count &&
                     tokens[i + 2].Type == TokenType.FloatValue)
                 {
                     batteryComplete = true;
                 }
 
                 if (tokens[i].Value == "Charge" &&
+                    i + 2 < tokens.Count &&
                     tokens[i + 2].Type == TokenType.FloatValue)
                 {
                     chargeComplete = true;
                 }
             }
-            
+
             bool result = adcComplete && batteryComplete && chargeComplete;
 
             DebugLogger.Debug("Reader", $"IsBatteryComplete: {result}");
 
             return result;
+        }
+
+        private bool IsKeyEPressed()
+        {
+            try
+            {
+                if (!Console.KeyAvailable)
+                    return false;
+
+                ConsoleKeyInfo keyInfo = Console.ReadKey(intercept: true);
+                return keyInfo.Key == ConsoleKey.E;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+            catch (System.IO.IOException)
+            {
+                return false;
+            }
+        }
+
+        // Handshake: il PC manda "Connected", l'ESP32 risponde "Received".
+        // Versione sincrona (StartReading non è async): ReadLine() aspetta già
+        // da solo la risposta, quindi non servono Task.Delay.
+        private bool Connected(int maxAttempts = 15)
+        {
+            if (serial == null || !serial.IsOpen)
+                return false;
+
+            int originalTimeout = serial.ReadTimeout;
+            serial.ReadTimeout = 1500; // l'ESP32 aspetta 1 s, qui ho un po' di margine
+
+            try
+            {
+                for (int attempt = 1; attempt <= maxAttempts; attempt++)
+                {
+                    try
+                    {
+                        serial.DiscardInBuffer();
+                        serial.WriteLine("Connected");
+                        DebugLogger.SentLine("Connected");
+
+                        string reply = serial.ReadLine().Trim();
+                        DebugLogger.ReceivedLine(reply);
+
+                        if (reply == "Received")
+                        {
+                            ConnectionChanged?.Invoke(true);
+                            RaiseLog("INFO", $"Handshake riuscito al tentativo {attempt}.");
+                            return true;
+                        }
+                    }
+                    catch (TimeoutException)
+                    {
+                        // nessuna risposta in tempo: riprovo
+                    }
+
+                    RaiseLog("WARNING", $"Handshake fallito (tentativo {attempt}/{maxAttempts}).");
+                }
+
+                ConnectionChanged?.Invoke(false);
+                return false; // prima restituiva true anche dopo 15 fallimenti
+            }
+            finally
+            {
+                serial.ReadTimeout = originalTimeout;
+            }
         }
     }
 }
